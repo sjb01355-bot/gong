@@ -1,0 +1,7 @@
+{% macro name(r) %}{% if r.ledger=='award' %}{{ r.kind }}{% if r.reason %} · {{ r.reason }}{% endif %}{% else %}{{ r.title }}{% endif %}{% endmacro %}
+{% macro table(items, key) %}<div class="scroll"><table><thead><tr>{% if not key %}<th>대장</th>{% endif %}<th>번호</th><th>일자</th><th>{{ '종류 · 사유' if key=='award' else '제목' }}</th>
+{% if key!='received' %}<th>담당자</th>{% endif %}{% if key not in ('internal','award') %}<th>발신·수신처</th>{% endif %}{% if key in ('internal','sent') %}<th>공개</th>{% endif %}<th>비고</th></tr></thead><tbody>
+{% for r in items %}<tr {% if r.status=='void' %}class="void"{% endif %}>{% if not key %}<td><span class="tag">{{ LEDGERS[r.ledger].name }}</span></td>{% endif %}
+<td class="nw">{{ r.number }}</td><td class="nw">{{ r.date }}</td><td class="t"><a href="{{ url_for('record',rid=r.id) }}">{{ name(r) }}</a>{% if r.status=='void' %} (취소){% endif %}{% if r.flags and not r.reviewed %} <span class="flag">{{ r.flags }}</span>{% endif %}</td>
+{% if key!='received' %}<td class="nw">{{ r.person }}</td>{% endif %}{% if key not in ('internal','award') %}<td>{{ r.party }}</td>{% endif %}{% if key in ('internal','sent') %}<td class="nw">{{ r.visibility }}</td>{% endif %}<td>{{ r.note or (r.reason if r.ledger=='seal' else '') }}</td></tr>
+{% else %}<tr><td colspan="9">해당하는 문서가 없습니다.</td></tr>{% endfor %}</tbody></table></div>{% endmacro %}

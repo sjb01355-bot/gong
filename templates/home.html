@@ -1,0 +1,6 @@
+{% extends 'base.html' %}{% import '_rows.html' as t with context %}{% block body %}
+<div class="head"><h1>{{ year }}년 문서대장</h1><form><select name="year" aria-label="연도" onchange="this.form.submit()">{% for y in years %}<option {% if y==year %}selected{% endif %}>{{ y }}</option>{% endfor %}</select></form></div>
+<form class="filter" action="{{ url_for('records') }}"><input class="q" name="q" aria-label="통합 검색" placeholder="제목, 담당자, 기관, 번호로 5개 대장을 한 번에 검색"><button class="btn">검색</button></form>
+<div class="cards">{% for c in cards %}<div class="card"><b>{{ LEDGERS[c.key].name }}</b><div class="n">{{ '{:,}'.format(c.count) }}건</div><small>다음 번호 {{ c.next }}</small>
+<a class="btn" href="{{ url_for('new',key=c.key) }}">등록</a> <a class="btn alt" href="{{ url_for('records',ledger=c.key,year=year) }}">보기</a></div>{% endfor %}</div>
+<h2>최근 문서</h2>{{ t.table(recent,None) }}{% endblock %}
