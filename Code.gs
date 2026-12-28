@@ -3,7 +3,7 @@
  * @OnlyCurrentDoc  이 시트 하나에만 접근합니다.
  *
  * 이름이 _ 로 끝나는 함수는 웹 화면에서 직접 부를 수 없습니다.
- * 화면에서 부르는 함수는 api, saveAdmin 두 개이며 둘 다 권한을 확인합니다.
+ * 로그인이 없습니다. 웹 앱 주소를 아는 사람은 누구나 보고, 등록하고, 고칠 수 있습니다.
  */
 const START_YEAR = 2027;
 const ORG = '양주장복';
@@ -31,7 +31,7 @@ const LEDGERS = {
     req: ['kind', 'date', 'person', 'reason'] },
 };
 const EXTRA = [['status', '상태'], ['link', '함께 등록'], ['by', '등록자'], ['at', '등록일시'], ['uby', '수정자'], ['uat', '수정일시']];
-const USERS = '사용자', LOG = '이력';
+const LOG = '이력';
 
 // ---------- 시작 ----------
 function doGet() {
@@ -39,49 +39,22 @@ function doGet() {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
-function onOpen() {
-  SpreadsheetApp.getUi().createMenu('문서대장').addItem('관리자 만들기 / 비밀번호 재설정', 'openSetup').addToUi();
-}
-
-/** 시트를 열 수 있는 사람만 쓸 수 있습니다. 웹에서 부르면 getUi 에서 멈춥니다. */
-function openSetup() {
-  const ui = SpreadsheetApp.getUi();
-  Object.keys(LEDGERS).forEach((k) => sheet_(k, START_YEAR, true));
-  const nonce = token_();
-  CacheService.getScriptCache().put('setup', nonce, 900);
-  const html = `<style>body{font:14px sans-serif}input{display:block;width:100%;box-sizing:border-box;margin:4px 0 12px;padding:8px}button{padding:8px 16px}</style>
-<form id="f"><label>이름<input name="name" required></label><label>아이디<input name="id" required></label>
-<label>비밀번호 (8자 이상)<input name="pw" type="password" minlength="8" required></label><button>저장</button> <span id="m"></span></form>
-<script>f.onsubmit=function(e){e.preventDefault();m.textContent='저장 중…';google.script.run.withSuccessHandler(function(t){m.textContent=t}).withFailureHandler(function(x){m.textContent=x.message}).saveAdmin('${nonce}',{name:f.elements.name.value,id:f.elements.id.value,pw:f.elements.pw.value})}</script>`;
-  ui.showModalDialog(HtmlService.createHtmlOutput(html).setWidth(360).setHeight(290), '관리자 계정');
-}
-
-function saveAdmin(nonce, u) {
-  const real = CacheService.getScriptCache().get('setup');
-  if (!real || real !== nonce) throw new Error('시트 메뉴에서 다시 열어 주세요.');
-  locked_(() => putUser_({ id: u.id, name: u.name, pw: u.pw, admin: true }));
-  CacheService.getScriptCache().remove('setup');
-  return '저장했습니다. 창을 닫아도 됩니다.';
-}
-
 // ---------- 화면에서 부르는 입구 ----------
-function api(token, action, arg) {
+function api(action, arg) {
   try {
-    if (action === 'login') return { ok: true, data: login_(arg || {}) };
-    const me = session_(token);
-    if (!me) return { ok: false, login: true, error: '로그인이 필요합니다.' };
-    const fn = Object.prototype.hasOwnProperty.call(ACTIONS, action) && ACTIONS[action];
+    const a = arg || {}, fn = Object.prototype.hasOwnProperty.call(ACTIONS, action) && ACTIONS[action];
     if (!fn) throw new Error('알 수 없는 요청입니다.');
-    if (action.indexOf('user') === 0 && !me.admin) throw new Error('관리자만 할 수 있습니다.');
-    return { ok: true, data: fn(arg || {}, me, token) };
+    const me = { name: String(a.by || '').replace(/\s+/g, ' ').trim().slice(0, 30) };
+    if (['add', 'edit', 'toggle'].includes(action) && !me.name) throw new Error('작성자 이름을 입력해 주세요.');
+    return { ok: true, data: fn(a, me) };
   } catch (e) {
     return { ok: false, error: e.message };
   }
 }
 
 const ACTIONS = {
-  config: (a, me) => ({
-    me: { id: me.id, name: me.name, admin: me.admin }, startYear: START_YEAR, today: today_(), teams: TEAMS, methods: METHODS, visibility: VISIBILITY,
+  config: () => ({
+    startYear: START_YEAR, today: today_(), teams: TEAMS, methods: METHODS, visibility: VISIBILITY,
     ledgers: Object.keys(LEDGERS).map((k) => ({ key: k, name: LEDGERS[k].name, team: LEDGERS[k].team, main: LEDGERS[k].main, cols: LEDGERS[k].cols, req: LEDGERS[k].req })),
     years: years_(),
   }),
@@ -114,23 +87,6 @@ const ACTIONS = {
     if (!sh || sh.getLastRow() < 2) return [];
     return sh.getRange(2, 1, sh.getLastRow() - 1, 6).getDisplayValues().filter((r) => r[2] === key).map((r) => ({ at: r[0], by: r[1], action: r[4], detail: r[5] })).reverse();
   },
-  password: (a, me) => {
-    if (me.hash !== hash_(a.old || '', me.salt)) throw new Error('현재 비밀번호가 맞지 않습니다.');
-    locked_(() => putUser_({ id: me.id, name: me.name, admin: me.admin, pw: a.pw }));
-    return open_(users_().find((u) => u.id === me.id));
-  },
-  logout: (a, me, token) => { CacheService.getScriptCache().remove('s:' + token); return true; },
-  users: () => users_().map((u) => ({ id: u.id, name: u.name, admin: u.admin, active: u.active })),
-  userAdd: (a) => locked_(() => {
-    if (users_().some((u) => u.id === String(a.id || '').trim())) throw new Error('이미 있는 아이디입니다.');
-    putUser_({ id: a.id, name: a.name, pw: a.pw, admin: !!a.admin }); return true;
-  }),
-  userReset: (a) => locked_(() => { const u = needUser_(a.id); putUser_({ id: u.id, name: u.name, admin: u.admin, pw: a.pw }); return true; }),
-  userToggle: (a, me) => locked_(() => {
-    const u = needUser_(a.id);
-    if (u.id === me.id) throw new Error('본인 계정은 중지할 수 없습니다.');
-    users_.sheet().getRange(u.row, 4).setValue(u.active ? '중지' : '사용'); return true;
-  }),
 };
 
 // ---------- 대장 ----------
@@ -226,7 +182,7 @@ function years_() {
 }
 
 function log_(ledger, y, rec, me, action, detail) {
-  const sh = book_().getSheetByName(LOG) || tab_(LOG, ['일시', '사용자', '문서', '번호', '내용', '상세']);
+  const sh = book_().getSheetByName(LOG) || tab_(LOG, ['일시', '작성자', '문서', '번호', '내용', '상세']);
   const row = sh.getLastRow() + 1;
   if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 500);
   sh.getRange(row, 1, 1, 6).setNumberFormat('@').setValues([[now_(), me.name, `${ledger}/${y}/${rec.seq}`, rec.number, action, detail].map(text_)]);
@@ -241,58 +197,4 @@ function locked_(fn) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) throw new Error('다른 사람이 저장하고 있습니다. 잠시 뒤 다시 시도해 주세요.');
   try { const r = fn(); SpreadsheetApp.flush(); return r; } finally { lock.releaseLock(); }
-}
-
-// ---------- 사용자 ----------
-users_.sheet = function () { return book_().getSheetByName(USERS) || tab_(USERS, ['아이디', '이름', '권한', '상태', '비밀번호(암호화)']); };
-function users_() {
-  const sh = users_.sheet();
-  if (sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 5).getDisplayValues().map((v, i) => {
-    const p = v[4].trim().split('$');
-    return { row: i + 2, id: v[0].trim(), name: v[1].trim(), admin: v[2] === '관리자', active: v[3] === '사용', salt: p[0], hash: p[1] || '' };
-  }).filter((u) => u.id);
-}
-function needUser_(id) { const u = users_().find((x) => x.id === id); if (!u) throw new Error('사용자를 찾을 수 없습니다.'); return u; }
-
-function putUser_(u) {
-  const id = String(u.id || '').trim(), name = String(u.name || '').trim(), pw = String(u.pw || '');
-  if (!/^[A-Za-z0-9._가-힣]{2,30}$/.test(id)) throw new Error('아이디는 한글, 영문, 숫자로 2~30자여야 합니다.');
-  if (!name || name.length > 30) throw new Error('이름을 입력해 주세요.');
-  if (pw.length < 8 || pw.length > 100) throw new Error('비밀번호는 8자 이상이어야 합니다.');
-  const old = users_().find((x) => x.id === id), sh = users_.sheet(), salt = token_();
-  const row = old ? old.row : sh.getLastRow() + 1;
-  if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 50);
-  sh.getRange(row, 1, 1, 5).setNumberFormat('@').setValues([[id, text_(name), u.admin ? '관리자' : '직원', '사용', `${salt}$${hash_(pw, salt)}`]]);
-}
-
-function token_() { return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''); }
-
-/** 시트에 없는 비밀 값(스크립트 속성)을 섞어 여러 번 해시합니다. */
-function hash_(pw, salt) {
-  const props = PropertiesService.getScriptProperties();
-  let key = props.getProperty('pepper');
-  if (!key) { key = token_(); props.setProperty('pepper', key); }
-  let h = salt + pw;
-  for (let i = 0; i < 300; i++) h = Utilities.base64Encode(Utilities.computeHmacSha256Signature(h + salt, key, Utilities.Charset.UTF_8));
-  return h;
-}
-
-function login_(a) {
-  const cache = CacheService.getScriptCache(), id = String(a.id || '').trim().slice(0, 30), k = 'f:' + Utilities.base64Encode(id, Utilities.Charset.UTF_8);
-  const n = +(cache.get(k) || 0);
-  if (n >= 5) throw new Error('로그인에 여러 번 실패했습니다. 5분 뒤 다시 시도해 주세요.');
-  const u = users_().find((x) => x.id === id && x.active);
-  const h = hash_(String(a.pw || '').slice(0, 100), u ? u.salt : 'x');
-  if (!u || h !== u.hash) { cache.put(k, String(n + 1), 300); throw new Error('아이디 또는 비밀번호가 맞지 않습니다.'); }
-  cache.remove(k);
-  return open_(u);
-}
-function open_(u) { const t = token_(); CacheService.getScriptCache().put('s:' + t, JSON.stringify([u.id, u.hash.slice(0, 16)]), 21600); return t; }
-function session_(t) {
-  if (!/^[0-9a-f]{64}$/.test(String(t || ''))) return null;
-  const s = CacheService.getScriptCache().get('s:' + t);
-  if (!s) return null;
-  const [id, h] = JSON.parse(s);
-  return users_().find((u) => u.id === id && u.active && u.hash.slice(0, 16) === h) || null;
 }

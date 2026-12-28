@@ -1,8 +1,7 @@
 // node --test tests/test.js   (지어낸 자료만 사용)
 const test = require('node:test'), assert = require('node:assert'), fake = require('./fake');
 const sent = (o) => Object.assign({ team: '운', pages: '5', title: '제출', date: '2027-01-04', person: '홍길동', party: '시청', method: '이메일', visibility: '공개' }, o);
-const login = (e, id = 'admin', pw = 'password1') => e.api('', 'login', { id, pw });
-const up = (day = '2027-01-04') => { const e = fake(day), t = login(e).data; e.ok = (a, x) => { const r = e.api(t, a, x); assert.ok(r.ok, r.error); return r.data; }; e.no = (a, x) => { const r = e.api(t, a, x); assert.ok(!r.ok); return r.error; }; return e; };
+const up = (day = '2027-01-04') => { const e = fake(day), run = (a, x) => e.api(a, Object.assign({ by: '홍길동' }, x)); e.ok = (a, x) => { const r = run(a, x); assert.ok(r.ok, r.error); return r.data; }; e.no = (a, x) => { const r = run(a, x); assert.ok(!r.ok); return r.error; }; return e; };
 
 test('5개 대장 모두 2027년 1호부터', () => {
   const e = up('2026-12-24'), n = {};
@@ -44,18 +43,14 @@ test('1000줄을 넘어도 번호가 이어짐', () => {
   for (let i = 0; i < 1010; i++) e.ok('add', { ledger: 'seal', rec: sent({ reason: 'x' }) });
   const s = e.ok('load', { year: 2027 }).seal; assert.equal(s.length, 1010); assert.equal(s[1009].seq, 1010);
 });
-test('권한', () => {
+test('로그인 없이 열리고, 쓸 때는 작성자가 남음', () => {
   const e = up();
-  assert.ok(e.api('', 'load', { year: 2027 }).login); assert.ok(e.api('a'.repeat(64), 'users').login);
-  assert.throws(() => e.g.saveAdmin('x', { id: 'bad', name: 'b', pw: 'password9' })); assert.throws(() => e.g.saveAdmin(null, {})); assert.throws(() => e.g.openSetup());
+  assert.ok(e.api('load', { year: 2027 }).ok);
+  assert.match(e.api('add', { ledger: 'sent', rec: sent() }).error, /작성자/);
+  e.ok('add', { by: '김아무', ledger: 'sent', rec: sent() });
+  assert.equal(e.ok('load', { year: 2027 }).sent[0].by, '김아무');
+  assert.equal(e.ok('history', { ledger: 'sent', year: 2027, seq: 1 })[0].by, '김아무');
+  assert.ok(!e.api('constructor').ok);
   const open = Object.keys(e.g).filter((k) => typeof e.g[k] === 'function' && !k.endsWith('_')).sort();
-  assert.deepEqual(open, ['api', 'doGet', 'onOpen', 'openSetup', 'saveAdmin']);
-  e.ok('userAdd', { id: 'staff', name: '직원', pw: 'password2' });
-  const t = login(e, 'staff', 'password2').data;
-  assert.ok(e.api(t, 'load', { year: 2027 }).ok); assert.match(e.api(t, 'users').error, /관리자/); assert.match(e.api(t, 'userAdd', {}).error, /관리자/);
-  e.ok('userReset', { id: 'staff', pw: 'password3' }); assert.ok(e.api(t, 'load', { year: 2027 }).login);
-  const t2 = login(e, 'staff', 'password3').data; e.ok('userToggle', { id: 'staff' }); assert.ok(e.api(t2, 'load', { year: 2027 }).login);
-  assert.ok(!e.api('', 'constructor').ok);
-  for (let i = 0; i < 5; i++) login(e, 'admin', 'wrong'); assert.match(login(e).error, /5분/);
-  assert.ok(!JSON.stringify(e.sheets.map((s) => s.cells)).includes('password'));
+  assert.deepEqual(open, ['api', 'doGet']);
 });

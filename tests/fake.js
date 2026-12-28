@@ -34,7 +34,5 @@ module.exports = function (today) {
   };
   vm.createContext(g);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8'), g);
-  ui = { showModalDialog() { } }; g.openSetup(); ui = null;
-  g.saveAdmin(cache.setup, { id: 'admin', name: '홍길동', pw: 'password1' });
-  return { g, sheets, cache, api: (t, a, x) => JSON.parse(JSON.stringify(g.api(t, a, x))) };
+  return { g, sheets, cache, api: (a, x) => JSON.parse(JSON.stringify(g.api(a, x))) };
 };
