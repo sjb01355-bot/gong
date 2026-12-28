@@ -1,6 +1,7 @@
 // node --test tests/test.js   (지어낸 자료만 사용)
 const test = require('node:test'), assert = require('node:assert'), fake = require('./fake');
 const sent = (o) => Object.assign({ team: '운', pages: '5', title: '제출', date: '2027-01-04', person: '홍길동', party: '시청', method: '이메일', visibility: '공개' }, o);
+const ref = (r, o) => Object.assign({ year: 2027, seq: r.seq, number: r.number, at: r.at, uat: r.uat }, o);
 const up = (day = '2027-01-04') => { const e = fake(day), run = (a, x) => e.api(a, Object.assign({ by: '홍길동' }, x)); e.ok = (a, x) => { const r = run(a, x); assert.ok(r.ok, r.error); return r.data; }; e.no = (a, x) => { const r = run(a, x); assert.ok(!r.ok); return r.error; }; return e; };
 
 test('5개 대장 모두 2027년 1호부터', () => {
@@ -30,10 +31,11 @@ test('직인 동시 등록, 수정, 취소, 이력', () => {
   assert.equal(b.number, '2027-1');
   let r = e.ok('load', { year: 2027 }).rows.sent[0];
   assert.equal(r.title, '=1+1'); assert.equal(r.link, '2027-1');
-  const x = e.ok('edit', { ledger: 'sent', year: 2027, seq: 1, uat: '', rec: sent({ team: '자', title: '고침', pages: '7' }) });
+  const x = e.ok('edit', { ...ref(r), ledger: 'sent', rec: sent({ team: '자', title: '고침', pages: '7' }) });
   assert.equal(x.number, '양주장복(자)2027-1호'); assert.equal(x.pages, '1-7');
-  assert.match(e.no('edit', { ledger: 'sent', year: 2027, seq: 1, uat: '', rec: sent() }), /다른 사람/);
-  e.ok('toggle', { ledger: 'sent', year: 2027, seq: 1 });
+  assert.match(e.no('edit', { ...ref(r), ledger: 'sent', rec: sent() }), /다른 사람/);
+  assert.equal(e.ok('load', { year: 2027 }).rows.seal[0].link, '양주장복(자)2027-1호');
+  e.ok('toggle', { ...ref(x), ledger: 'sent' });
   assert.equal(e.ok('add', { ledger: 'sent', rec: sent() })[0].seq, 2);
   assert.deepEqual(e.ok('history', { ledger: 'sent', year: 2027, seq: 1 }).map((h) => h.action), ['취소', '수정', '등록']);
   assert.equal(a.seq, 1);
@@ -60,4 +62,26 @@ test('자료가 바뀔 때만 rev 가 바뀜', () => {
   e.ok('add', { ledger: 'sent', rec: sent() }); const b = e.ok('rev'); assert.notEqual(b, a);
   e.no('add', { ledger: 'sent', rec: sent({ title: '' }) }); assert.equal(e.ok('rev'), b);
   delete e.cache.rev; assert.notEqual(e.ok('rev'), b);
+});
+test('삭제, 번호 재사용, 복구', () => {
+  const e = up(), add = (o, seal) => e.ok('add', { ledger: 'sent', rec: sent(o), seal }), rows = () => e.ok('load', { year: 2027 }).rows;
+  const [a] = add({ title: '첫째' }, true), [b] = add({ title: '둘째' }), [c] = add({ title: '셋째' });
+  assert.match(e.api('remove', { ...ref(b), ledger: 'sent' }).error, /작성자/);
+  assert.equal(e.ok('remove', { ...ref(b), ledger: 'sent' }).length, 1);             // 중간: 빈 번호
+  assert.equal(add({ title: '넷째' })[0].seq, 4);
+  assert.deepEqual(rows().sent.map((r) => r.title), ['첫째', '셋째', '넷째']);
+  const [, , d] = rows().sent; e.ok('remove', { ...ref(d), ledger: 'sent' });         // 마지막: 다시 씀
+  e.g.NOW = '2027-01-04 10:00:00';
+  const [n] = add({ title: '새 넷째' }); assert.equal(n.seq, 4);
+  assert.match(e.no('edit', { ...ref(d), ledger: 'sent', rec: sent() }), /다른 사람/);  // 옛 화면에서 새 문서를 덮어쓰지 못함
+  assert.match(e.no('remove', { ...ref(d), ledger: 'sent' }), /다른 사람/);
+  assert.deepEqual(e.ok('history', { ledger: 'sent', year: 2027, seq: 4 }).map((h) => h.action), ['등록']);
+  const bin = e.ok('bin'); assert.deepEqual(bin.map((x) => x.title), ['넷째', '둘째']);
+  assert.match(e.no('restore', { id: bin[0].id }), /이미 다른 문서/);
+  e.ok('restore', { id: bin[1].id }); assert.ok(rows().sent.some((r) => r.title === '둘째' && r.seq === 2));
+  assert.match(e.no('restore', { id: bin[1].id }), /찾을 수 없는/); assert.equal(e.ok('bin').length, 1);
+  const one = rows().sent.find((r) => r.seq === 1);
+  assert.equal(e.ok('remove', { ...ref(one), ledger: 'sent', both: true }).length, 2); assert.equal(rows().seal.length, 0);
+  const [p] = add({}, true); e.ok('remove', { ...ref(rows().sent.find((r) => r.seq === p.seq)), ledger: 'sent' });
+  assert.equal(rows().seal.length, 1); assert.equal(rows().seal[0].link, ''); assert.equal(a.seq + c.seq, 4);
 });

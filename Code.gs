@@ -31,7 +31,7 @@ const LEDGERS = {
     req: ['kind', 'date', 'person', 'reason'] },
 };
 const EXTRA = [['status', '상태'], ['link', '함께 등록'], ['by', '등록자'], ['at', '등록일시'], ['uby', '수정자'], ['uat', '수정일시']];
-const LOG = '이력';
+const LOG = '이력', BIN = '삭제함';
 
 // ---------- 시작 ----------
 function doGet() {
@@ -45,7 +45,7 @@ function api(action, arg) {
     const a = arg || {}, fn = Object.prototype.hasOwnProperty.call(ACTIONS, action) && ACTIONS[action];
     if (!fn) throw new Error('알 수 없는 요청입니다.');
     const me = { name: String(a.by || '').replace(/\s+/g, ' ').trim().slice(0, 30) };
-    if (['add', 'edit', 'toggle'].includes(action) && !me.name) throw new Error('작성자 이름을 입력해 주세요.');
+    if (['add', 'edit', 'toggle', 'remove', 'restore'].includes(action) && !me.name) throw new Error('작성자 이름을 입력해 주세요.');
     return { ok: true, data: fn(a, me) };
   } catch (e) {
     return { ok: false, error: e.message };
@@ -72,22 +72,55 @@ const ACTIONS = {
   }),
   edit: (a, me) => locked_(() => {
     const y = year_(a.year), at = find_(a.ledger, y, a.seq), old = at.rec, r = clean_(a.ledger, a.rec);
-    if ((old.uat || '') !== (a.uat || '')) throw new Error('그 사이 다른 사람이 수정했습니다. 새로고침한 뒤 다시 고쳐 주세요.');
+    same_(old, a);
     if (+r.date.slice(0, 4) !== y) throw new Error(`${y}년 대장의 문서이므로 일자도 ${y}년이어야 합니다.`);
     const next = Object.assign({}, old, r, { pages: r.pages ? `${a.seq}-${r.pages}` : '' });
     next.number = LEDGERS[a.ledger].no(y, old.seq, r.team);
     const diff = LEDGERS[a.ledger].cols.filter(([f]) => String(old[f] || '') !== String(next[f] || '')).map(([f, h]) => `${h}: ${old[f] || '빈칸'} → ${next[f] || '빈칸'}`);
     if (!diff.length) return old;
+    const other = next.number !== old.number && pair_(a.ledger, y, old);
+    if (other) write_(other.ledger, other.at.sh, other.at.row, Object.assign({}, other.at.rec, { link: next.number }));
     return change_(a.ledger, y, at, next, me, '수정', diff.join('\n'));
   }),
   toggle: (a, me) => locked_(() => {
     const y = year_(a.year), at = find_(a.ledger, y, a.seq), off = at.rec.status === '취소';
+    same_(at.rec, a);
     return change_(a.ledger, y, at, Object.assign({}, at.rec, { status: off ? '' : '취소' }), me, off ? '취소 해제' : '취소', '');
+  }),
+  /** 대장에서 빼서 '삭제함' 탭으로 옮깁니다. 마지막 번호였다면 다음 문서가 그 번호를 씁니다. */
+  remove: (a, me) => locked_(() => {
+    const y = year_(a.year), at = find_(a.ledger, y, a.seq), other = pair_(a.ledger, y, at.rec), done = [];
+    same_(at.rec, a);
+    done.push(bin_(a.ledger, y, at, me));
+    if (other && a.both) done.push(bin_(other.ledger, y, other.at, me));
+    else if (other) write_(other.ledger, other.at.sh, other.at.row, Object.assign({}, other.at.rec, { link: '' }));
+    return done;
+  }),
+  bin: () => {
+    const sh = book_().getSheetByName(BIN);
+    if (!sh || sh.getLastRow() < 2) return [];
+    return sh.getRange(2, 1, sh.getLastRow() - 1, 7).getDisplayValues().map((r) => ({ at: r[0], by: r[1], ledger: r[2], number: r[3], title: r[4], id: r[5] })).filter((r) => r.id).reverse();
+  },
+  restore: (a, me) => locked_(() => {
+    const sh = book_().getSheetByName(BIN), v = sh && sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 7).getDisplayValues() : [];
+    const i = v.findIndex((r) => r[5] === String(a.id || '-'));
+    if (i < 0) throw new Error('이미 복구했거나 찾을 수 없는 문서입니다.');
+    const { ledger, year, rec } = JSON.parse(v[i][6]), to = sheet_(ledger, year, true);
+    if (rows_(ledger, year).some((r) => r.seq === rec.seq)) throw new Error(`${rec.number} 번호를 이미 다른 문서가 쓰고 있어 복구할 수 없습니다. 새로 등록해 주세요.`);
+    rec.link = '';
+    const row = to.getLastRow() + 1;
+    if (row > to.getMaxRows()) to.insertRowsAfter(to.getMaxRows(), 200);
+    write_(ledger, to, row, rec);
+    sh.deleteRow(i + 2);
+    log_(ledger, year, rec, me, '복구', '삭제했던 문서를 되살림');
+    return { ledger, year, seq: rec.seq, number: rec.number };
   }),
   history: (a) => {
     const sh = book_().getSheetByName(LOG), key = `${a.ledger}/${year_(a.year)}/${+a.seq}`;
     if (!sh || sh.getLastRow() < 2) return [];
-    return sh.getRange(2, 1, sh.getLastRow() - 1, 6).getDisplayValues().filter((r) => r[2] === key).map((r) => ({ at: r[0], by: r[1], action: r[4], detail: r[5] })).reverse();
+    const all = sh.getRange(2, 1, sh.getLastRow() - 1, 6).getDisplayValues().filter((r) => r[2] === key);
+    const cut = all.map((r) => r[4]).lastIndexOf('삭제') + 1;  // 같은 번호를 썼던 지워진 문서의 이력은 뺍니다
+    return all.slice(cut).map((r) => ({ at: r[0], by: r[1], action: r[4], detail: r[5] })).reverse();
   },
 };
 
@@ -125,6 +158,30 @@ function change_(ledger, y, at, next, me, action, detail) {
   write_(ledger, at.sh, at.row, next);
   log_(ledger, y, next, me, action, detail);
   return next;
+}
+
+/** 화면에 보이던 그 문서가 맞는지 확인합니다. 그 사이 고쳐졌거나, 지워지고 번호가 다시 쓰였으면 멈춥니다. */
+function same_(rec, a) {
+  if (rec.at !== (a.at || '') || rec.uat !== (a.uat || '') || rec.number !== (a.number || '')) throw new Error('그 사이 다른 사람이 이 문서를 바꿨습니다. 목록에서 다시 열어 확인해 주세요.');
+}
+
+/** 함께 등록한 발송-직인 짝 */
+function pair_(ledger, y, rec) {
+  const to = { sent: 'seal', seal: 'sent' }[ledger];
+  if (!to || !rec.link) return null;
+  const hit = rows_(to, y).find((r) => r.number === rec.link && r.link === rec.number);
+  return hit ? { ledger: to, at: { sh: sheet_(to, y, false), row: hit.row, rec: hit } } : null;
+}
+
+function bin_(ledger, y, at, me) {
+  const sh = book_().getSheetByName(BIN) || tab_(BIN, ['삭제일시', '삭제한 사람', '대장', '번호', '제목', '식별값', '원본']);
+  const rec = Object.assign({}, at.rec), row = sh.getLastRow() + 1;
+  delete rec.row;
+  if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 200);
+  sh.getRange(row, 1, 1, 7).setNumberFormat('@').setValues([[now_(), me.name, LEDGERS[ledger].name, rec.number, rec.title || [rec.kind, rec.reason].join(' · '), Utilities.getUuid(), JSON.stringify({ ledger, year: y, rec })].map(text_)]);
+  at.sh.deleteRow(at.row);
+  log_(ledger, y, rec, me, '삭제', '');
+  return { ledger, seq: rec.seq, number: rec.number };
 }
 
 function write_(ledger, sh, row, rec) {

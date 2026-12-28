@@ -5,7 +5,7 @@ module.exports = function (today) {
   const mk = (name) => {
     const cells = {}, fmt = {}; let max = 1000;
     const s = {
-      cells, getName: () => name, getMaxRows: () => max, insertRowsAfter: (_, n) => { max += n; }, setFrozenRows() { }, setColumnWidth() { },
+      cells, getName: () => name, getMaxRows: () => max, insertRowsAfter: (_, n) => { max += n; }, setFrozenRows() { }, deleteRow(n) { const o = Object.assign({}, cells); Object.keys(cells).forEach((k) => delete cells[k]); Object.keys(o).forEach((k) => { const [r, c] = k.split(',').map(Number); if (r !== n) cells[`${r > n ? r - 1 : r},${c}`] = o[k]; }); max--; }, setColumnWidth() { },
       getLastRow: () => Object.keys(cells).reduce((m, k) => (cells[k] !== '' ? Math.max(m, +k.split(',')[0]) : m), 0),
       getRange(r, c, h = 1, w = 1) {
         if (r + h - 1 > max || h < 1) throw new Error('범위 오류');
