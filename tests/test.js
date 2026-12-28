@@ -12,7 +12,7 @@ test('5개 대장 모두 2027년 1호부터', () => {
   n.seal = e.ok('add', { ledger: 'seal', rec: sent({ reason: '계약' }) })[0].number;
   n.award = e.ok('add', { ledger: 'award', rec: { kind: '임용장', reason: '신규', person: '홍길동', date: '2027-01-02' } })[0].number;
   assert.deepEqual(n, { sent: '양주장복(운)2027-1호', internal: '양주장복(획) 2027-1호', received: '양주장복(운) 2027-1호', seal: '2027-1', award: '제27-1호' });
-  const d = e.ok('load', { year: 2027 });
+  const d = e.ok('load', { year: 2027 }).rows;
   assert.equal(d.seal[0].number, '2027-1');  // 날짜로 바뀌지 않음
   assert.equal(d.sent[0].pages, '1-5'); assert.equal(d.award[0].seq, 1);
   assert.match(e.no('add', { ledger: 'sent', rec: sent({ date: '2026-12-31' }) }), /2027년부터/);
@@ -28,7 +28,7 @@ test('해가 바뀌면 다시 1호', () => {
 test('직인 동시 등록, 수정, 취소, 이력', () => {
   const e = up(), [a, b] = e.ok('add', { ledger: 'sent', rec: sent({ title: '=1+1' }), seal: true });
   assert.equal(b.number, '2027-1');
-  let r = e.ok('load', { year: 2027 }).sent[0];
+  let r = e.ok('load', { year: 2027 }).rows.sent[0];
   assert.equal(r.title, '=1+1'); assert.equal(r.link, '2027-1');
   const x = e.ok('edit', { ledger: 'sent', year: 2027, seq: 1, uat: '', rec: sent({ team: '자', title: '고침', pages: '7' }) });
   assert.equal(x.number, '양주장복(자)2027-1호'); assert.equal(x.pages, '1-7');
@@ -41,16 +41,23 @@ test('직인 동시 등록, 수정, 취소, 이력', () => {
 test('1000줄을 넘어도 번호가 이어짐', () => {
   const e = up(), me = { name: 'x' };
   for (let i = 0; i < 1010; i++) e.ok('add', { ledger: 'seal', rec: sent({ reason: 'x' }) });
-  const s = e.ok('load', { year: 2027 }).seal; assert.equal(s.length, 1010); assert.equal(s[1009].seq, 1010);
+  const s = e.ok('load', { year: 2027 }).rows.seal; assert.equal(s.length, 1010); assert.equal(s[1009].seq, 1010);
 });
 test('로그인 없이 열리고, 쓸 때는 작성자가 남음', () => {
   const e = up();
   assert.ok(e.api('load', { year: 2027 }).ok);
   assert.match(e.api('add', { ledger: 'sent', rec: sent() }).error, /작성자/);
   e.ok('add', { by: '김아무', ledger: 'sent', rec: sent() });
-  assert.equal(e.ok('load', { year: 2027 }).sent[0].by, '김아무');
+  assert.equal(e.ok('load', { year: 2027 }).rows.sent[0].by, '김아무');
   assert.equal(e.ok('history', { ledger: 'sent', year: 2027, seq: 1 })[0].by, '김아무');
   assert.ok(!e.api('constructor').ok);
   const open = Object.keys(e.g).filter((k) => typeof e.g[k] === 'function' && !k.endsWith('_')).sort();
   assert.deepEqual(open, ['api', 'doGet']);
+});
+test('자료가 바뀔 때만 rev 가 바뀜', () => {
+  const e = up(), a = e.ok('rev');
+  assert.equal(e.ok('rev'), a); assert.equal(e.ok('load', { year: 2027 }).rev, a);
+  e.ok('add', { ledger: 'sent', rec: sent() }); const b = e.ok('rev'); assert.notEqual(b, a);
+  e.no('add', { ledger: 'sent', rec: sent({ title: '' }) }); assert.equal(e.ok('rev'), b);
+  delete e.cache.rev; assert.notEqual(e.ok('rev'), b);
 });

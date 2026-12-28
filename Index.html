@@ -22,6 +22,7 @@ th,td{padding:8px 11px;text-align:left;border-bottom:1px solid var(--line);verti
 .void td{color:#87918d}.void .t button{color:inherit;text-decoration:line-through}
 .tag{background:var(--key2);color:var(--key);border-radius:4px;padding:1px 7px;font-size:13px;white-space:nowrap}
 #msg{padding:10px 14px;border-radius:6px;margin-bottom:12px;background:var(--key2);color:var(--key)}#msg.err{background:#fbeaea;color:var(--red)}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);max-width:min(620px,calc(100vw - 28px));background:var(--ink);color:#fff;padding:11px 18px;border-radius:8px;box-shadow:0 4px 18px #0004;z-index:9}
 .pager{display:flex;gap:14px;justify-content:center;align-items:center;margin-top:16px}
 .form{display:grid;grid-template-columns:1fr 1fr;gap:14px 18px;max-width:820px}.form label{font-weight:600;font-size:14px}.form input:not([type=checkbox]),.form select{display:block;width:100%;margin-top:4px;font-weight:400}
 .wide{grid-column:1/-1}.form .chk{font-weight:400;font-size:15px}
@@ -29,9 +30,9 @@ dl{display:grid;grid-template-columns:130px 1fr;gap:8px 14px;margin:0}dt{color:v
 @media(max-width:640px){.form{grid-template-columns:1fr}dl{grid-template-columns:96px 1fr}nav .end{margin-left:0}main{padding:18px 14px 50px}}
 </style></head><body>
 <header id="top" hidden><nav id="nav"></nav></header>
-<main><div id="msg" role="status" hidden></div><div id="view">불러오는 중…</div></main>
+<main><div id="msg" role="status" hidden></div><div id="view">불러오는 중…</div></main><div id="toast" role="status" hidden></div>
 <script>
-var C, D = {}, S = { year: 0, view: 'home', f: {}, page: 1 }, PER = 50;
+var C, D = {}, S = { year: 0, view: 'home', f: {}, page: 1 }, PER = 50, POLL = 30000, G = 0;
 var view = document.getElementById('view'), msgBox = document.getElementById('msg');
 function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
 function who(v) { try { if (v === undefined) return localStorage.getItem('daejang-name') || ''; localStorage.setItem('daejang-name', v); } catch (e) { if (v !== undefined) who.v = v; } return who.v || ''; }
@@ -55,7 +56,32 @@ function every() { var a = []; C.ledgers.forEach(function (l) { D[l.key].forEach
 function newest(a) { return a.sort(function (x, y) { return y.r.date.localeCompare(x.r.date) || (y.r.at || '').localeCompare(x.r.at || '') || y.r.seq - x.r.seq; }); }
 
 function start() { return call('config').then(function (c) { C = c; S.year = Math.max(c.startYear, +c.today.slice(0, 4)); return load(); }).then(function () { go('home'); }); }
-function load() { return call('load', { year: S.year }).then(function (d) { D = d; }); }
+function take(d) { G++; S.rev = d.rev; D = d.rows; C.years = d.years; if (C.years.indexOf(S.year) < 0) C.years.push(S.year); C.years.sort(function (a, b) { return b - a; }); }
+function load() { G++; return call('load', { year: S.year }).then(take); }
+
+// 다른 사람이 등록·수정한 문서를 자동으로 받아 옵니다. 입력 중인 칸은 건드리지 않습니다.
+var polling = false, fails = 0, toastTimer, lastPoll = Date.now();
+function poll() {
+  if (polling || !C || !S.rev || document.hidden) return;
+  polling = true; lastPoll = Date.now();
+  var g = G, old = D;
+  call('rev').then(function (v) {
+    fails = 0;
+    if (v === S.rev || g !== G) return;
+    return call('load', { year: S.year }).then(function (d) {
+      if (g !== G) return; // 그 사이 내가 저장했거나 연도를 바꿨으면 버리고 다음 차례에 다시 확인
+      take(d);
+      var fresh = [];
+      C.ledgers.forEach(function (l) { var had = {}; old[l.key].forEach(function (r) { had[r.seq] = 1; }); D[l.key].forEach(function (r) { if (!had[r.seq]) fresh.push(l.name + ' ' + r.number); }); });
+      if (fresh.length) toast('새 문서 ' + fresh.length + '건: ' + fresh.slice(0, 3).join(', ') + (fresh.length > 3 ? ' 외' : ''));
+      if (S.view === 'home') homeRes(); else if (S.view === 'list') listRes();
+      else if (S.view === 'rec') { var f = function (a) { return JSON.stringify(a[S.k].filter(function (r) { return r.seq === S.seq; })); }; if (f(old) !== f(D)) draw(); }
+    });
+  }).catch(function () { if (++fails === 3) toast('자동 확인이 되지 않고 있습니다. 인터넷 연결을 확인한 뒤 새로고침해 주세요.'); }).then(function () { polling = false; });
+}
+function toast(t) { var b = document.getElementById('toast'); b.textContent = t; b.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(function () { b.hidden = true; }, 10000); }
+setInterval(poll, POLL);
+document.addEventListener('visibilitychange', function () { if (!document.hidden && Date.now() - lastPoll > 5000) poll(); });
 function reload(btn) { return busy(btn, load().then(function () { say(''); draw(); })); }
 
 function go(v, extra) { say(''); S.view = v; Object.assign(S, { page: 1 }, extra || {}); draw(); window.scrollTo(0, 0); }
@@ -77,10 +103,13 @@ function table(items, key) {
 }
 function next(k) { return D[k].reduce(function (m, r) { return Math.max(m, r.seq); }, 0) + 1; }
 function home() {
-  view.innerHTML = '<div class="head"><h1>문서대장</h1>' + yearPick() + '<button class="btn alt sp" data-reload>새로고침</button></div><form class="filter" id="hs"><input class="q" name="q" placeholder="제목, 담당자, 기관, 번호로 5개 대장을 한 번에 검색" aria-label="통합 검색"><button class="btn">검색</button></form><div class="cards">' +
-    C.ledgers.map(function (l) { var a = D[l.key]; return '<div class="card"><b>' + esc(l.name) + '</b><div class="n">' + a.filter(function (r) { return !r.status; }).length.toLocaleString() + '건</div><small>다음 번호 ' + next(l.key) + '호</small><button class="btn" data-new="' + l.key + '">등록</button> <button class="btn alt" data-go="list:' + l.key + '">보기</button></div>'; }).join('') +
-    '</div><h2>최근 문서</h2>' + table(newest(every()).slice(0, 15));
+  view.innerHTML = '<div class="head"><h1>문서대장</h1>' + yearPick() + '<button class="btn alt sp" data-reload>새로고침</button></div><form class="filter" id="hs"><input class="q" name="q" placeholder="제목, 담당자, 기관, 번호로 5개 대장을 한 번에 검색" aria-label="통합 검색"><button class="btn">검색</button></form><div id="res"></div>';
+  homeRes();
   document.getElementById('hs').onsubmit = function (e) { e.preventDefault(); go('list', { f: values(this) }); };
+}
+function homeRes() {
+  document.getElementById('res').innerHTML = '<div class="cards">' + C.ledgers.map(function (l) { var a = D[l.key]; return '<div class="card"><b>' + esc(l.name) + '</b><div class="n">' + a.filter(function (r) { return !r.status; }).length.toLocaleString() + '건</div><small>다음 번호 ' + next(l.key) + '호</small><button class="btn" data-new="' + l.key + '">등록</button> <button class="btn alt" data-go="list:' + l.key + '">보기</button></div>'; }).join('') +
+    '</div><h2>최근 문서</h2>' + table(newest(every()).slice(0, 15));
 }
 function matches() {
   var f = S.f, words = (f.q || '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -91,12 +120,18 @@ function matches() {
   return f.ledger ? a.sort(function (x, y) { return y.r.seq - x.r.seq; }) : newest(a);
 }
 function list() {
-  var f = S.f, k = f.ledger || '', a = matches(), pages = Math.max(1, Math.ceil(a.length / PER)), p = S.page = Math.min(S.page, pages);
-  view.innerHTML = '<div class="head"><h1>' + esc(k ? L(k).name : '통합 검색') + '</h1>' + yearPick() + '<span class="hint">' + a.length.toLocaleString() + '건</span><span class="sp"></span><button class="btn alt" data-reload>새로고침</button>' + (k ? '<button class="btn alt" id="xl">엑셀 받기</button><button class="btn" data-new="' + k + '">새로 등록</button>' : '') + '</div>' +
+  var f = S.f, k = f.ledger || '';
+  view.innerHTML = '<div class="head"><h1>' + esc(k ? L(k).name : '통합 검색') + '</h1>' + yearPick() + '<span class="hint" id="cnt"></span><span class="sp"></span><button class="btn alt" data-reload>새로고침</button>' + (k ? '<button class="btn alt" id="xl">엑셀 받기</button><button class="btn" data-new="' + k + '">새로 등록</button>' : '') + '</div>' +
     '<form class="filter" id="ff"><input class="q" name="q" value="' + esc(f.q) + '" placeholder="검색어 (띄어 쓰면 모두 포함)" aria-label="검색어"><select name="ledger" aria-label="대장">' + opts(C.ledgers.map(function (l) { return [l.key, l.name]; }), k, '전체 대장') + '</select><select name="team" aria-label="팀">' + opts(teams(), f.team, '전체 팀') + '</select><select name="visibility" aria-label="공개여부">' + opts(same(C.visibility), f.visibility, '공개·비공개') + '</select><input class="p" name="person" value="' + esc(f.person) + '" placeholder="담당자" aria-label="담당자"><input type="date" name="from" value="' + esc(f.from) + '" aria-label="시작일"><input type="date" name="to" value="' + esc(f.to) + '" aria-label="종료일"><button class="btn">검색</button></form>' +
-    table(a.slice((p - 1) * PER, p * PER), k) + (pages > 1 ? '<div class="pager"><button class="btn alt" data-page="' + (p - 1) + '"' + (p < 2 ? ' disabled' : '') + '>이전</button>' + p + ' / ' + pages + '<button class="btn alt" data-page="' + (p + 1) + '"' + (p >= pages ? ' disabled' : '') + '>다음</button></div>' : '');
+    '<div id="res"></div>';
+  listRes();
   document.getElementById('ff').onsubmit = function (e) { e.preventDefault(); go('list', { f: values(this) }); };
   if (k) document.getElementById('xl').onclick = function () { excel(k, this); };
+}
+function listRes() {
+  var k = S.f.ledger || '', a = matches(), pages = Math.max(1, Math.ceil(a.length / PER)), p = S.page = Math.min(S.page, pages);
+  document.getElementById('cnt').textContent = a.length.toLocaleString() + '건';
+  document.getElementById('res').innerHTML = table(a.slice((p - 1) * PER, p * PER), k) + (pages > 1 ? '<div class="pager"><button class="btn alt" data-page="' + (p - 1) + '"' + (p < 2 ? ' disabled' : '') + '>이전</button>' + p + ' / ' + pages + '<button class="btn alt" data-page="' + (p + 1) + '"' + (p >= pages ? ' disabled' : '') + '>다음</button></div>' : '');
 }
 function field(l, c, r) {
   var f = c[0], v = r[f] || '', star = l.req.indexOf(f) >= 0, req = star ? ' required' : '', head = esc(c[1]) + (star ? ' *' : '');
@@ -116,14 +151,14 @@ function form() {
     e.preventDefault(); say(''); var v = values(this), b = this.querySelector('button'), k = S.k; who(v.by.trim());
     if (old) return busy(b, call('edit', { ledger: k, year: S.year, seq: old.seq, uat: old.uat, by: v.by, rec: v }).then(function (n) { put(k, n); go('rec', { k: k, seq: n.seq }); say('저장했습니다.'); }));
     busy(b, call('add', { ledger: k, by: v.by, rec: v, seal: v.seal }).then(function (a) {
-      var y = +v.date.slice(0, 4), same = y === S.year; S.year = y; if (C.years.indexOf(y) < 0) { C.years.push(y); C.years.sort().reverse(); }
+      var y = +v.date.slice(0, 4), same = y === S.year; S.year = y;
       var done = function () { go('rec', { k: k, seq: a[0].seq }); say(a[0].number + ' 등록했습니다.' + (a[1] ? ' 직인대장 ' + a[1].number + '도 함께 등록했습니다.' : '')); };
       if (!same) return load().then(done);
       put(k, a[0]); if (a[1]) put('seal', a[1]); done();
     }));
   };
 }
-function put(k, r) { var a = D[k].filter(function (x) { return x.seq !== r.seq; }); a.push(r); D[k] = a; }
+function put(k, r) { G++; var a = D[k].filter(function (x) { return x.seq !== r.seq; }); a.push(r); D[k] = a; }
 function rec() {
   var k = S.k, l = L(k), r = D[k].filter(function (x) { return x.seq === S.seq; })[0];
   if (!r) return go('home');

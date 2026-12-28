@@ -58,7 +58,9 @@ const ACTIONS = {
     ledgers: Object.keys(LEDGERS).map((k) => ({ key: k, name: LEDGERS[k].name, team: LEDGERS[k].team, main: LEDGERS[k].main, cols: LEDGERS[k].cols, req: LEDGERS[k].req })),
     years: years_(),
   }),
-  load: (a) => { const y = year_(a.year), out = {}; Object.keys(LEDGERS).forEach((k) => { out[k] = rows_(k, y); }); return out; },
+  // rev 를 먼저 읽습니다. 읽는 사이에 누가 저장하면 다음 확인 때 다시 받게 됩니다.
+  load: (a) => { const y = year_(a.year), rev = rev_(), rows = {}; Object.keys(LEDGERS).forEach((k) => { rows[k] = rows_(k, y); }); return { rev, rows, years: years_() }; },
+  rev: () => rev_(),
   add: (a, me) => locked_(() => {
     const r = clean_(a.ledger, a.rec), y = +r.date.slice(0, 4), first = append_(a.ledger, y, r, me);
     if (a.ledger !== 'sent' || !a.seal) return [first];
@@ -192,9 +194,17 @@ function book_() { return SpreadsheetApp.getActiveSpreadsheet(); }
 function now_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss'); }
 function today_() { return now_().slice(0, 10); }
 
+/** 자료가 바뀔 때마다 달라지는 표시. 화면은 시트를 읽지 않고 이 값만 가볍게 확인합니다. */
+function rev_(bump) {
+  const cache = CacheService.getScriptCache();
+  let v = bump ? null : cache.get('rev');
+  if (!v) { v = Utilities.getUuid(); cache.put('rev', v, 21600); }
+  return v;
+}
+
 /** 한 번에 한 사람만 쓰게 해서 번호가 겹치지 않습니다. */
 function locked_(fn) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) throw new Error('다른 사람이 저장하고 있습니다. 잠시 뒤 다시 시도해 주세요.');
-  try { const r = fn(); SpreadsheetApp.flush(); return r; } finally { lock.releaseLock(); }
+  try { const r = fn(); SpreadsheetApp.flush(); rev_(true); return r; } finally { lock.releaseLock(); }
 }
