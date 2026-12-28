@@ -54,7 +54,7 @@ test('로그인 없이 열리고, 쓸 때는 작성자가 남음', () => {
   assert.equal(e.ok('history', { ledger: 'sent', year: 2027, seq: 1 })[0].by, '김아무');
   assert.ok(!e.api('constructor').ok);
   const open = Object.keys(e.g).filter((k) => typeof e.g[k] === 'function' && !k.endsWith('_')).sort();
-  assert.deepEqual(open, ['api', 'doGet']);
+  assert.deepEqual(open, ['api', 'backupNow', 'dailyBackup', 'doGet', 'onOpen', 'setupBackup']);
 });
 test('자료가 바뀔 때만 rev 가 바뀜', () => {
   const e = up(), a = e.ok('rev');
@@ -84,4 +84,21 @@ test('삭제, 번호 재사용, 복구', () => {
   assert.equal(e.ok('remove', { ...ref(one), ledger: 'sent', both: true }).length, 2); assert.equal(rows().seal.length, 0);
   const [p] = add({}, true); e.ok('remove', { ...ref(rows().sent.find((r) => r.seq === p.seq)), ledger: 'sent' });
   assert.equal(rows().seal.length, 1); assert.equal(rows().seal[0].link, ''); assert.equal(a.seq + c.seq, 4);
+});
+test('백업', () => {
+  const e = up('2027-03-15'), live = () => e.files.filter((f) => !f.gone).map((f) => f.name.slice(8));
+  assert.throws(() => e.g.setupBackup()); assert.throws(() => e.g.backupNow()); assert.equal(e.files.length, 0);  // 웹에서는 못 부름
+  let msg = ''; e.setUi({ alert: (m) => { msg = m; } });
+  assert.equal(e.ok('config').backupAt, '');
+  e.g.setupBackup(); e.g.setupBackup();
+  assert.equal(e.triggers.length, 1); assert.deepEqual(live(), ['2027-03-15']); assert.match(msg, /켰습니다/);
+  e.g.dailyBackup(); assert.equal(live().length, 1); assert.equal(e.ok('config').backupAt, '2027-03-15 09:00:00');
+  e.g.backupNow(); assert.deepEqual(live(), ['2027-03-15', '2027-03-15 09시00분']);
+  const day = (n) => new Date(Date.UTC(2027, 2, 15) + n * 864e5).toISOString().slice(0, 10);
+  e.g.DriveApp.mkf('내 다른 파일 2020-01-01');
+  for (let i = 1; i <= 100; i++) { e.g.NOW = day(i) + ' 02:10:00'; e.g.dailyBackup(); }           // 6월 23일까지
+  const l = live().filter((n) => /^2027/.test(n));
+  assert.deepEqual(l.slice(0, 4), ['2027-03-15', '2027-04-01', '2027-05-01', '2027-05-24']); assert.equal(l.length, 3 + 31);
+  assert.ok(e.files.find((f) => f.name.startsWith('내 다른')).gone === false);
+  e.g.DriveApp.folders.d0.gone = true; e.g.NOW = day(101) + ' 02:10:00'; e.g.dailyBackup(); assert.ok(e.g.DriveApp.folders.d1);
 });

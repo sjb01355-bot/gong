@@ -1,6 +1,6 @@
 /**
  * 문서대장 웹앱 (구글 시트 + Apps Script)
- * @OnlyCurrentDoc  이 시트 하나에만 접근합니다.
+ * @OnlyCurrentDoc  스프레드시트는 이 시트에만 접근합니다. 드라이브 권한은 백업 사본을 만들고 정리하는 데만 씁니다.
  *
  * 이름이 _ 로 끝나는 함수는 웹 화면에서 직접 부를 수 없습니다.
  * 로그인이 없습니다. 웹 앱 주소를 아는 사람은 누구나 보고, 등록하고, 고칠 수 있습니다.
@@ -39,6 +39,67 @@ function doGet() {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
+// ---------- 백업 ----------
+const BACKUP = '문서대장 백업', KEEP_DAYS = 30;
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('문서대장').addItem('자동 백업 켜기', 'setupBackup').addItem('지금 백업하기', 'backupNow').addToUi();
+}
+
+/** 메뉴용 두 함수는 웹에서 부르면 getUi 에서 멈춥니다. */
+function setupBackup() {
+  const ui = SpreadsheetApp.getUi();
+  ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'dailyBackup').forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('dailyBackup').timeBased().everyDays(1).atHour(2).inTimezone(TZ).create();
+  dailyBackup();
+  ui.alert(`자동 백업을 켰습니다. 매일 새벽 2~3시에 내 드라이브의 '${BACKUP}' 폴더에 저장합니다. 오늘 사본은 방금 만들었습니다.`);
+}
+
+function backupNow() {
+  const ui = SpreadsheetApp.getUi(), name = copy_(now_().slice(0, 16).replace(':', '시') + '분');
+  ui.alert(`'${BACKUP}' 폴더에 '${name}' 사본을 만들었습니다.`);
+}
+
+/** 매일 한 번. 오늘 사본이 있으면 아무것도 하지 않으므로 여러 번 불려도 괜찮습니다. */
+function dailyBackup() {
+  const last = PropertiesService.getScriptProperties().getProperty('backupDay');
+  if (last === today_()) return;
+  copy_(today_());
+  PropertiesService.getScriptProperties().setProperty('backupDay', today_());
+  prune_();
+}
+
+function copy_(stamp) {
+  const name = `${BACKUP} ${stamp}`, lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) throw new Error('다른 사람이 저장하고 있습니다. 잠시 뒤 다시 시도해 주세요.');
+  try {
+    SpreadsheetApp.flush();
+    DriveApp.getFileById(book_().getId()).makeCopy(name, folder_());
+    PropertiesService.getScriptProperties().setProperty('backupAt', now_());
+  } finally { lock.releaseLock(); }
+  return name;
+}
+
+function folder_() {
+  const props = PropertiesService.getScriptProperties(), id = props.getProperty('backupFolder');
+  if (id) { try { const f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) { /* 폴더가 지워졌으면 새로 만듭니다 */ } }
+  const f = DriveApp.createFolder(BACKUP);
+  props.setProperty('backupFolder', f.getId());
+  return f;
+}
+
+/** 30일이 지난 사본은 휴지통으로 보내되, 달마다 가장 이른 사본 하나는 계속 남깁니다. */
+function prune_() {
+  const it = folder_().getFiles(), list = [], months = {};
+  while (it.hasNext()) { const f = it.next(), m = new RegExp(`^${BACKUP} (\\d{4}-\\d\\d-\\d\\d)`).exec(f.getName()); if (m) list.push({ f, day: m[1], name: f.getName() }); }
+  const limit = new Date(Date.parse(today_()) - KEEP_DAYS * 86400000).toISOString().slice(0, 10);
+  list.sort((a, b) => (a.name < b.name ? -1 : 1)).forEach((x) => {
+    const month = x.day.slice(0, 7), first = !months[month];
+    months[month] = true;
+    if (!first && x.day < limit) x.f.setTrashed(true);
+  });
+}
+
 // ---------- 화면에서 부르는 입구 ----------
 function api(action, arg) {
   try {
@@ -56,7 +117,7 @@ const ACTIONS = {
   config: () => ({
     startYear: START_YEAR, today: today_(), teams: TEAMS, methods: METHODS, visibility: VISIBILITY,
     ledgers: Object.keys(LEDGERS).map((k) => ({ key: k, name: LEDGERS[k].name, team: LEDGERS[k].team, main: LEDGERS[k].main, cols: LEDGERS[k].cols, req: LEDGERS[k].req })),
-    years: years_(),
+    years: years_(), backupAt: PropertiesService.getScriptProperties().getProperty('backupAt') || '',
   }),
   // rev 를 먼저 읽습니다. 읽는 사이에 누가 저장하면 다음 확인 때 다시 받게 됩니다.
   load: (a) => { const y = year_(a.year), rev = rev_(), rows = {}; Object.keys(LEDGERS).forEach((k) => { rows[k] = rows_(k, y); }); return { rev, rows, years: years_() }; },

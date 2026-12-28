@@ -111,7 +111,7 @@ function home() {
 }
 function homeRes() {
   document.getElementById('res').innerHTML = '<div class="cards">' + C.ledgers.map(function (l) { var a = D[l.key]; return '<div class="card"><b>' + esc(l.name) + '</b><div class="n">' + a.filter(function (r) { return !r.status; }).length.toLocaleString() + '건</div><small>다음 번호 ' + next(l.key) + '호</small><button class="btn" data-new="' + l.key + '">등록</button> <button class="btn alt" data-go="list:' + l.key + '">보기</button></div>'; }).join('') +
-    '</div><h2>최근 문서</h2>' + table(newest(every()).slice(0, 15));
+    '</div><h2>최근 문서</h2>' + table(newest(every()).slice(0, 15)) + '<p class="hint">' + (C.backupAt ? '마지막 백업 ' + esc(C.backupAt.slice(0, 16)) + (Date.parse(C.today) - Date.parse(C.backupAt.slice(0, 10)) > 2 * 864e5 ? ' · 이틀 넘게 백업되지 않았습니다. 시트 관리자에게 알려 주세요.' : '') : '자동 백업이 꺼져 있습니다. 시트의 문서대장 메뉴에서 켤 수 있습니다.') + '</p>';
 }
 function matches() {
   var f = S.f, words = (f.q || '').toLowerCase().split(/\s+/).filter(Boolean);
